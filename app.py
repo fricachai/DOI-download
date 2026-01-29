@@ -9,7 +9,6 @@ from io import BytesIO
 from bs4 import BeautifulSoup
 
 # --- 1. 設定區域 ---
-# 使用你指定的網域
 BASE_URL = "https://www.sci-hub.mk/" 
 OUTPUT_FOLDER = 'downloaded_pdfs'
 
@@ -19,12 +18,28 @@ headers = {
 
 # --- 2. 核心功能函式 ---
 
+def clean_filename(year, title):
+    """
+    依照要求建立檔名：年份 + 篇名
+    1. 將篇名中的 : 替換為 _ (底線+空格)
+    2. 移除作業系統不允許的字元 \ / * ? " < > |
+    """
+    # 處理年份與篇名的空白
+    year = str(year).strip()
+    title = str(title).strip()
+    
+    # 處理冒號：根據使用者要求將 ":" 變為 "_ "
+    name = f"{year} {title}"
+    name = name.replace(":", "_ ")
+    
+    # 處理其他非法字元，避免程式出錯
+    name = re.sub(r'[\\/*?#\"<>|]', '', name)
+    
+    # 限制字數長度，避免檔名過長
+    return name[:150] + ".pdf"
+
 def get_pdf_link(doi):
-    """
-    模擬在 sci-hub.mk 貼上 DOI 並獲取 PDF 的行為
-    支援從按鈕 onclick、iframe 或直接連結中提取
-    """
-    # 清理 DOI：移除 URL 前綴，只保留 10.xxx 部分
+    """從 sci-hub.mk 獲取 PDF 真實連結"""
     doi_clean = re.sub(r'https?://doi\.org/', '', doi).strip()
     search_url = BASE_URL + doi_clean
     
@@ -33,42 +48,29 @@ def get_pdf_link(doi):
         if response.status_code == 200:
             soup = BeautifulSoup(response.text, 'html.parser')
             
-            # 策略 A: 尋找按鈕上的 onclick 跳轉 (sci-hub.mk 常用)
+            # 策略 A: onclick 跳轉
             buttons = soup.find_all('button', onclick=True)
             for btn in buttons:
                 onclick_text = btn['onclick']
                 if '.pdf' in onclick_text.lower():
-                    # 提取引號內的 URL
                     match = re.search(r"'(//.*?)'", onclick_text)
                     if match:
                         pdf_url = match.group(1)
                         return "https:" + pdf_url if pdf_url.startswith('//') else pdf_url
 
-            # 策略 B: 尋找嵌入式 PDF 標籤
+            # 策略 B: iframe/embed
             pdf_element = soup.find('iframe', id='pdf') or soup.find('embed', id='pdf')
             if pdf_element:
                 pdf_url = pdf_element.get('src')
                 if pdf_url:
-                    if pdf_url.startswith('//'):
-                        return 'https:' + pdf_url
-                    return pdf_url
-            
-            # 策略 C: 尋找所有包含 .pdf 的超連結
-            links = soup.find_all('a', href=True)
-            for link in links:
-                href = link['href']
-                if '.pdf' in href.lower():
-                    if href.startswith('//'):
-                        return "https:" + href
-                    return href
+                    return 'https:' + pdf_url if pdf_url.startswith('//') else pdf_url
         return None
-    except Exception:
+    except:
         return None
 
 def download_file(url, filename):
-    """執行檔案串流下載"""
+    """執行下載"""
     try:
-        # 再次確認路徑
         if not os.path.exists(OUTPUT_FOLDER):
             os.makedirs(OUTPUT_FOLDER)
             
@@ -80,29 +82,27 @@ def download_file(url, filename):
                     f.write(chunk)
             return True
         return False
-    except Exception:
+    except:
         return False
 
-# --- 3. Streamlit 介面與邏輯 ---
+# --- 3. Streamlit 介面 ---
 
 def main():
-    st.set_page_config(page_title="Sci-Hub 論文批次下載", page_icon="🦅")
-    st.title("🦅 Sci-Hub 論文自動下載器")
-    st.markdown(f"當前解析站點：`{BASE_URL}`")
+    st.set_page_config(page_title="Sci-Hub 批次命名下載", page_icon="🦅")
+    st.title("🦅 論文下載器 (自訂命名版)")
 
-    # 上傳檔案
-    uploaded_file = st.file_uploader("選擇包含 DOI 的 CSV 檔案", type=["csv"])
+    uploaded_file = st.file_uploader("選擇包含 DOI、年份與篇名的 CSV 檔案", type=["csv"])
 
     if uploaded_file is not None:
         df = pd.read_csv(uploaded_file)
         st.write("### 檔案預覽", df.head(3))
 
         columns = df.columns.tolist()
-        doi_col = st.selectbox("請指定 DOI 所在的欄位：", columns, 
-                               index=0 if 'doi' not in [c.lower() for c in columns] else columns.index('doi'))
+        col_doi = st.selectbox("請指定 DOI 欄位：", columns, index=0)
+        col_year = st.selectbox("請指定 年份 欄位：", columns, index=0)
+        col_title = st.selectbox("請指定 篇名 欄位：", columns, index=0)
 
-        if st.button("🚀 開始批次執行"):
-            # 初始化環境與進度條
+        if st.button("🚀 開始批次命名下載"):
             if not os.path.exists(OUTPUT_FOLDER):
                 os.makedirs(OUTPUT_FOLDER)
             
@@ -111,51 +111,48 @@ def main():
             results = []
 
             for index, row in df.iterrows():
-                raw_doi = str(row[doi_col]).strip()
-                # 建立合法的檔名
-                safe_filename = re.sub(r'[\\/*?:"<>|]', '_', raw_doi.split('/')[-1]) + ".pdf"
+                doi = str(row[col_doi]).strip()
+                year = row[col_year]
+                title = row[col_title]
                 
-                status_text.text(f"正在搜尋 ({index+1}/{len(df)}): {raw_doi}")
+                # --- 使用新命名規則 ---
+                target_filename = clean_filename(year, title)
                 
-                pdf_link = get_pdf_link(raw_doi)
+                status_text.text(f"正在下載 ({index+1}/{len(df)}): {target_filename}")
                 
+                pdf_link = get_pdf_link(doi)
                 if pdf_link:
-                    if download_file(pdf_link, safe_filename):
-                        results.append({"DOI": raw_doi, "狀態": "✅ 下載成功"})
+                    if download_file(pdf_link, target_filename):
+                        results.append({"檔名": target_filename, "狀態": "✅ 成功"})
                     else:
-                        results.append({"DOI": raw_doi, "狀態": "❌ 檔案存取失敗"})
+                        results.append({"檔名": target_filename, "狀態": "❌ 存取失敗"})
                 else:
-                    results.append({"DOI": raw_doi, "狀態": "🔍 找不到資源"})
+                    results.append({"檔名": target_filename, "狀態": "🔍 找不到資源"})
                 
-                # 進度更新
                 progress_bar.progress((index + 1) / len(df))
-                time.sleep(1.5) # 適度停頓避免觸發封鎖
+                time.sleep(1.5)
 
-            st.success("任務處理完成！")
+            st.success("任務結束！")
             st.table(pd.DataFrame(results))
 
-            # --- 打包成 ZIP ---
-            files_to_zip = [f for f in os.listdir(OUTPUT_FOLDER) if f.endswith('.pdf')]
-            
-            if files_to_zip:
+            # --- ZIP 打包 ---
+            files_in_folder = [f for f in os.listdir(OUTPUT_FOLDER) if f.endswith('.pdf')]
+            if files_in_folder:
                 zip_buffer = BytesIO()
                 with zipfile.ZipFile(zip_buffer, "w") as zf:
-                    for f in files_to_zip:
-                        file_path = os.path.join(OUTPUT_FOLDER, f)
-                        zf.write(file_path, f)
+                    for f in files_in_folder:
+                        zf.write(os.path.join(OUTPUT_FOLDER, f), f)
                 
                 st.download_button(
                     label="📥 下載所有 PDF (ZIP 打包)",
                     data=zip_buffer.getvalue(),
-                    file_name="sci_hub_downloads.zip",
+                    file_name="paper_downloads.zip",
                     mime="application/x-zip-compressed"
                 )
                 
-                # 清理伺服器空間（選用）
-                for f in files_to_zip:
+                # 清除暫存檔
+                for f in files_in_folder:
                     os.remove(os.path.join(OUTPUT_FOLDER, f))
-            else:
-                st.warning("本次任務沒有成功下載任何 PDF。")
 
 if __name__ == "__main__":
     main()
