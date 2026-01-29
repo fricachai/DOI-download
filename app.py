@@ -1,3 +1,4 @@
+import streamlit as st
 import pandas as pd
 import requests
 import os
@@ -5,6 +6,11 @@ import time
 import re
 from bs4 import BeautifulSoup
 from tqdm import tqdm
+
+# 檢查 CSV 是否存在
+if not os.path.exists(CSV_FILE):
+    st.error(f"找不到檔案：{CSV_FILE}，請確認已將檔案上傳至 GitHub。")
+    st.stop() # 停止執行後續程式碼，避免空白
 
 # --- 設定參數 ---
 CSV_FILE = 'your_articles.csv'  # CSV 檔案路徑
@@ -94,4 +100,5 @@ def main():
     print("\n任務完成！請檢查目錄：", os.path.abspath(OUTPUT_FOLDER))
 
 if __name__ == "__main__":
+
     main()
